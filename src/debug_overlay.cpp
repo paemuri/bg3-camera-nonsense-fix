@@ -16,11 +16,11 @@ namespace {
 
 constexpr wchar_t kClassName[] = L"CameraNonsenseFixOverlay";
 constexpr int kWindowWidth = 420;
-constexpr int kWindowHeight = 220;
+constexpr int kWindowHeight = 240;
 constexpr int kWindowMargin = 16;
 constexpr UINT_PTR kTimerId = 1;
 constexpr UINT kTimerIntervalMs = 100;
-constexpr int kHotkeyToggleDynamic = 1;
+constexpr int kHotkeyDumpSettings = 1;
 
 std::atomic<bool> g_started{false};
 std::atomic<HWND> g_window{nullptr};
@@ -113,6 +113,14 @@ void FormatOverlayText(wchar_t* destination, size_t destination_size) {
              L"unavailable");
   }
 
+  wchar_t gs_text[32]{};
+  if (camera.available) {
+    std::swprintf(gs_text, sizeof(gs_text) / sizeof(gs_text[0]), L"0x%llX",
+                  static_cast<unsigned long long>(camera.global_switches));
+  } else {
+    CopyWide(gs_text, sizeof(gs_text) / sizeof(gs_text[0]), L"unavailable");
+  }
+
   std::swprintf(destination, destination_size,
                 L"Camera Nonsense Fix\n"
                 L"debug overlay\n"
@@ -121,12 +129,13 @@ void FormatOverlayText(wchar_t* destination, size_t destination_size) {
                 L"process: %ls\n"
                 L"file: %ls\n"
                 L"base: 0x%llX\n"
+                L"gs: %ls\n"
                 L"camera: %ls\n"
-                L"toggle: Ctrl+Alt+F8 dynamic",
+                L"dump: Ctrl+Alt+F9",
                 static_cast<double>(elapsed_ms) / 1000.0,
                 static_cast<unsigned long long>(g_state.ticks),
                 g_state.process_name, g_state.game_version,
-                static_cast<unsigned long long>(g_state.module_base),
+                static_cast<unsigned long long>(g_state.module_base), gs_text,
                 camera_text);
 }
 
@@ -182,8 +191,8 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam,
           OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
           FIXED_PITCH | FF_MODERN, L"Consolas");
       SetTimer(hwnd, kTimerId, kTimerIntervalMs, nullptr);
-      RegisterHotKey(hwnd, kHotkeyToggleDynamic,
-                     MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_F8);
+      RegisterHotKey(hwnd, kHotkeyDumpSettings,
+                     MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_F9);
       return 0;
 
     case WM_TIMER:
@@ -195,12 +204,9 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam,
       break;
 
     case WM_HOTKEY:
-      if (wparam == kHotkeyToggleDynamic) {
-        const CameraSettings camera = ReadCameraSettings();
-        if (camera.available) {
-          SetDynamicCombatCamera(!camera.dynamic_combat_camera);
-          InvalidateRect(hwnd, nullptr, FALSE);
-        }
+      if (wparam == kHotkeyDumpSettings) {
+        DumpGlobalSwitches();
+        InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
       }
       break;
@@ -223,7 +229,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam,
       return 0;
 
     case WM_DESTROY:
-      UnregisterHotKey(hwnd, kHotkeyToggleDynamic);
+      UnregisterHotKey(hwnd, kHotkeyDumpSettings);
       KillTimer(hwnd, kTimerId);
       if (g_font != nullptr) {
         DeleteObject(g_font);

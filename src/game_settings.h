@@ -15,3 +15,4 @@ struct CameraSettings {
 
 CameraSettings ReadCameraSettings();
 bool SetDynamicCombatCamera(bool value);
+void DumpGlobalSwitches();

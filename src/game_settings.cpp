@@ -3,6 +3,8 @@
 #include <windows.h>
 
 #include <cstdint>
+#include <cstdio>
+#include <cwchar>
 
 namespace {
 
@@ -151,4 +153,54 @@ bool SetDynamicCombatCamera(bool value) {
 
   WriteBool(global_switches, kDynamicCombatCameraOffset, value);
   return true;
+}
+
+void DumpGlobalSwitches() {
+  uint8_t* global_switches = GetGlobalSwitches();
+  if (global_switches == nullptr) {
+    return;
+  }
+
+  HMODULE module = nullptr;
+  if (!GetModuleHandleExW(
+          GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+              GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+          reinterpret_cast<LPCWSTR>(&DumpGlobalSwitches), &module) ||
+      module == nullptr) {
+    return;
+  }
+
+  wchar_t path[MAX_PATH]{};
+  if (GetModuleFileNameW(module, path, MAX_PATH) == 0) {
+    return;
+  }
+
+  wchar_t* filename = std::wcsrchr(path, L'\\');
+  if (filename != nullptr) {
+    std::wcscpy(filename + 1, L"CameraNonsenseFix.gs.txt");
+  } else {
+    std::wcscpy(path, L"CameraNonsenseFix.gs.txt");
+  }
+
+  FILE* file = _wfopen(path, L"w");
+  if (file == nullptr) {
+    return;
+  }
+
+  std::fwprintf(file, L"gs=0x%llX\n",
+                static_cast<unsigned long long>(
+                    reinterpret_cast<uintptr_t>(global_switches)));
+
+  constexpr size_t kDumpStart = 0x400;
+  constexpr size_t kDumpEnd = 0x800;
+  for (size_t offset = kDumpStart; offset < kDumpEnd; offset += 16) {
+    std::fwprintf(file, L"%04X:", static_cast<unsigned>(offset));
+    for (size_t i = 0; i < 16; ++i) {
+      std::fwprintf(file, L" %02X",
+                    static_cast<unsigned>(global_switches[offset + i]));
+    }
+    std::fwprintf(file, L"\n");
+  }
+
+  std::fclose(file);
 }
