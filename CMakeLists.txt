@@ -1,20 +1,26 @@
 cmake_minimum_required(VERSION 3.24)
-project(CoopCameraGuard LANGUAGES CXX)
+project(CameraNonsenseFix LANGUAGES CXX)
 
-add_library(CoopCameraGuard SHARED
+add_library(CameraNonsenseFix SHARED
     src/dllmain.cpp
+    src/debug_overlay.cpp
 )
 
-target_compile_features(CoopCameraGuard PRIVATE cxx_std_20)
+target_link_libraries(CameraNonsenseFix PRIVATE
+    user32
+    gdi32
+)
 
-set_target_properties(CoopCameraGuard PROPERTIES
+target_compile_features(CameraNonsenseFix PRIVATE cxx_std_20)
+
+set_target_properties(CameraNonsenseFix PROPERTIES
     PREFIX ""
-    OUTPUT_NAME "CoopCameraGuard"
+    OUTPUT_NAME "CameraNonsenseFix"
 )
 
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/out")
 
-target_link_options(CoopCameraGuard PRIVATE
+target_link_options(CameraNonsenseFix PRIVATE
     -static-libgcc
     -static-libstdc++
     -static
