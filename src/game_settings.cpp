@@ -10,12 +10,12 @@ namespace {
 
 // These offsets are for the current BG3 build (4.1.1.7631656 / file
 // 4.76.31.656). They are the camera bools in ls::GlobalSwitches.
-constexpr size_t kRotationLockedOffset = 0x65C;
-constexpr size_t kCloseUpDialogOffset = 0x65D;
-constexpr size_t kDynamicCombatCameraOffset = 0x65E;
-constexpr size_t kAttackCameraOffset = 0x660;
-constexpr size_t kOtherPlayersAttackCameraOffset = 0x661;
-constexpr size_t kFlyFollowOffset = 0x662;
+constexpr size_t kRotationLockedOffset = 0x67C;
+constexpr size_t kCloseUpDialogOffset = 0x67D;
+constexpr size_t kDynamicCombatCameraOffset = 0x67E;
+constexpr size_t kAttackCameraOffset = 0x680;
+constexpr size_t kOtherPlayersAttackCameraOffset = 0x681;
+constexpr size_t kFlyFollowOffset = 0x682;
 
 // Pattern from the public BG3SE binary mappings for ls::GlobalSwitches.
 // The two 4-byte displacements are wildcards.

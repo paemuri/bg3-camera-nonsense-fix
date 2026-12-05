@@ -16,11 +16,12 @@ namespace {
 
 constexpr wchar_t kClassName[] = L"CameraNonsenseFixOverlay";
 constexpr int kWindowWidth = 420;
-constexpr int kWindowHeight = 240;
+constexpr int kWindowHeight = 260;
 constexpr int kWindowMargin = 16;
 constexpr UINT_PTR kTimerId = 1;
 constexpr UINT kTimerIntervalMs = 100;
-constexpr int kHotkeyDumpSettings = 1;
+constexpr int kHotkeyToggleDynamic = 1;
+constexpr int kHotkeyDumpSettings = 2;
 
 std::atomic<bool> g_started{false};
 std::atomic<HWND> g_window{nullptr};
@@ -131,6 +132,7 @@ void FormatOverlayText(wchar_t* destination, size_t destination_size) {
                 L"base: 0x%llX\n"
                 L"gs: %ls\n"
                 L"camera: %ls\n"
+                L"toggle: Ctrl+Alt+F8 dynamic\n"
                 L"dump: Ctrl+Alt+F9",
                 static_cast<double>(elapsed_ms) / 1000.0,
                 static_cast<unsigned long long>(g_state.ticks),
@@ -191,6 +193,8 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam,
           OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
           FIXED_PITCH | FF_MODERN, L"Consolas");
       SetTimer(hwnd, kTimerId, kTimerIntervalMs, nullptr);
+      RegisterHotKey(hwnd, kHotkeyToggleDynamic,
+                     MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_F8);
       RegisterHotKey(hwnd, kHotkeyDumpSettings,
                      MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_F9);
       return 0;
@@ -204,6 +208,14 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam,
       break;
 
     case WM_HOTKEY:
+      if (wparam == kHotkeyToggleDynamic) {
+        const CameraSettings camera = ReadCameraSettings();
+        if (camera.available) {
+          SetDynamicCombatCamera(!camera.dynamic_combat_camera);
+          InvalidateRect(hwnd, nullptr, FALSE);
+        }
+        return 0;
+      }
       if (wparam == kHotkeyDumpSettings) {
         DumpGlobalSwitches();
         InvalidateRect(hwnd, nullptr, FALSE);
@@ -229,6 +241,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam,
       return 0;
 
     case WM_DESTROY:
+      UnregisterHotKey(hwnd, kHotkeyToggleDynamic);
       UnregisterHotKey(hwnd, kHotkeyDumpSettings);
       KillTimer(hwnd, kTimerId);
       if (g_font != nullptr) {
