@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
 #include "debug_overlay.h"
 
 #include <windows.h>
@@ -10,13 +9,14 @@
 #include <cwchar>
 
 #include "game_settings.h"
+#include "native_hooks.h"
 #include "overlay_state.h"
 
 namespace {
 
 constexpr wchar_t kClassName[] = L"CameraNonsenseFixOverlay";
 constexpr int kWindowWidth = 420;
-constexpr int kWindowHeight = 260;
+constexpr int kWindowHeight = 290;
 constexpr int kWindowMargin = 16;
 constexpr UINT_PTR kTimerId = 1;
 constexpr UINT kTimerIntervalMs = 100;
@@ -114,6 +114,8 @@ void FormatOverlayText(wchar_t* destination, size_t destination_size) {
              L"unavailable");
   }
 
+  const NativeHookStatus hooks = GetNativeHookStatus();
+
   wchar_t gs_text[32]{};
   if (camera.available) {
     std::swprintf(gs_text, sizeof(gs_text) / sizeof(gs_text[0]), L"0x%llX",
@@ -132,13 +134,15 @@ void FormatOverlayText(wchar_t* destination, size_t destination_size) {
                 L"base: 0x%llX\n"
                 L"gs: %ls\n"
                 L"camera: %ls\n"
+                L"hooks: o=%ls c=%ls\n"
                 L"toggle: Ctrl+Alt+F8 dynamic\n"
                 L"dump: Ctrl+Alt+F9",
                 static_cast<double>(elapsed_ms) / 1000.0,
                 static_cast<unsigned long long>(g_state.ticks),
                 g_state.process_name, g_state.game_version,
                 static_cast<unsigned long long>(g_state.module_base), gs_text,
-                camera_text);
+                camera_text, hooks.osiris_event ? L"on" : L"off",
+                hooks.camera_commit ? L"on" : L"off");
 }
 
 void PaintOverlay(HWND hwnd) {
@@ -261,6 +265,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam,
 
 DWORD WINAPI OverlayThread(LPVOID) {
   InitializeOverlayState();
+  InstallNativeHooks();
 
   HINSTANCE instance = GetModuleHandleW(nullptr);
 
