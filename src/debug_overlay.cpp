@@ -134,7 +134,7 @@ void FormatOverlayText(wchar_t* destination, size_t destination_size) {
                 L"base: 0x%llX\n"
                 L"gs: %ls\n"
                 L"camera: %ls\n"
-                L"hooks: o=%ls c=%ls\n"
+                L"hooks: o=%ls c=%ls u=%ls\n"
                 L"toggle: Ctrl+Alt+F8 dynamic\n"
                 L"dump: Ctrl+Alt+F9",
                 static_cast<double>(elapsed_ms) / 1000.0,
@@ -142,7 +142,8 @@ void FormatOverlayText(wchar_t* destination, size_t destination_size) {
                 g_state.process_name, g_state.game_version,
                 static_cast<unsigned long long>(g_state.module_base), gs_text,
                 camera_text, hooks.osiris_event ? L"on" : L"off",
-                hooks.camera_commit ? L"on" : L"off");
+                hooks.camera_commit ? L"on" : L"off",
+                hooks.camera_update ? L"on" : L"off");
 }
 
 void PaintOverlay(HWND hwnd) {

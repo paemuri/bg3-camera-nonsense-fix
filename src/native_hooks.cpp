@@ -4,6 +4,7 @@
 
 #include <MinHook.h>
 
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <mutex>
@@ -44,6 +45,7 @@ struct Vec3 {
 using EventFn = int (*)(void*, uint32_t, OsiArgumentDesc*);
 using GetMappingsFn = void (*)(void*, MappingInfo**, uint32_t*);
 using CommitCameraFn = void (*)(void*, void const*, Vec3 const&, Vec3 const&);
+using UpdateCameraFn = void (*)(void*, void*, void const*, void*);
 
 template <typename T>
 LPVOID ToLPVOID(T value) {
@@ -69,20 +71,45 @@ constexpr uint8_t kCommitCameraPattern[] = {
     0x48, 0x89, 0x5C, 0x24, 0x18, 0x48, 0x89, 0x6C,
     0x24, 0x20, 0x57, 0x41, 0x56, 0x41, 0x57};
 
+constexpr uint8_t kUpdateCameraPattern[] = {
+    0x48, 0x8B, 0xC4, 0x4C, 0x89, 0x48, 0x20, 0x4C,
+    0x89, 0x40, 0x18, 0x48, 0x89, 0x50, 0x10, 0x55};
+
 EventFn g_event_original = nullptr;
 GetMappingsFn g_get_mappings = nullptr;
 CommitCameraFn g_commit_camera_original = nullptr;
+UpdateCameraFn g_update_camera_original = nullptr;
 
 std::once_flag g_event_ids_once;
 uint32_t g_turn_started_id = 0;
 uint32_t g_turn_ended_id = 0;
 uint32_t g_combat_started_id = 0;
 uint32_t g_combat_ended_id = 0;
+uint32_t g_user_avatar_created_id = 0;
 
 std::mutex g_camera_mutex;
 Vec3 g_last_camera_target{};
 bool g_has_last_camera_target = false;
+std::atomic<uint64_t> g_commit_camera_calls{0};
+std::atomic<uint64_t> g_update_camera_calls{0};
 NativeHookStatus g_status;
+
+bool IsReadableMemory(const void* pointer, size_t size) {
+  if (pointer == nullptr) {
+    return false;
+  }
+
+  MEMORY_BASIC_INFORMATION info{};
+  if (VirtualQuery(pointer, &info, sizeof(info)) == 0 ||
+      info.State != MEM_COMMIT ||
+      (info.Protect & (PAGE_NOACCESS | PAGE_GUARD)) != 0) {
+    return false;
+  }
+
+  const uintptr_t base = reinterpret_cast<uintptr_t>(info.BaseAddress);
+  const uintptr_t address = reinterpret_cast<uintptr_t>(pointer);
+  return address >= base && address + size <= base + info.RegionSize;
+}
 
 uint8_t* FindPatternInText(const uint8_t* pattern, size_t pattern_size) {
   auto* base = reinterpret_cast<uint8_t*>(GetModuleHandleW(nullptr));
@@ -151,38 +178,69 @@ void ResolveEventIds(void* osiris) {
       g_combat_started_id = mappings[i].Id;
     } else if (std::strcmp(mappings[i].Name, "CombatEnded") == 0) {
       g_combat_ended_id = mappings[i].Id;
+    } else if (std::strcmp(mappings[i].Name, "UserAvatarCreated") == 0) {
+      g_user_avatar_created_id = mappings[i].Id;
     }
   }
 
-  NativeLog(L"osiris: TurnStarted=%u TurnEnded=%u CombatStarted=%u CombatEnded=%u",
-            g_turn_started_id, g_turn_ended_id, g_combat_started_id,
-            g_combat_ended_id);
+  NativeLog(
+      L"osiris: TurnStarted=%u TurnEnded=%u CombatStarted=%u CombatEnded=%u "
+      L"UserAvatarCreated=%u",
+      g_turn_started_id, g_turn_ended_id, g_combat_started_id,
+      g_combat_ended_id, g_user_avatar_created_id);
 }
 
-const char* FirstStringArgument(OsiArgumentDesc* args) {
-  if (args == nullptr) {
-    return nullptr;
+OsiArgumentDesc* ArgumentAt(OsiArgumentDesc* args, uint32_t index) {
+  while (args != nullptr && index > 0) {
+    args = args->NextParam;
+    --index;
   }
-  return args->Value.String;
+  return args;
+}
+
+const char* StringArgumentAt(OsiArgumentDesc* args, uint32_t index) {
+  OsiArgumentDesc* argument = ArgumentAt(args, index);
+  return argument == nullptr ? nullptr : argument->Value.String;
+}
+
+int32_t IntArgumentAt(OsiArgumentDesc* args, uint32_t index) {
+  OsiArgumentDesc* argument = ArgumentAt(args, index);
+  return argument == nullptr ? 0 : argument->Value.Int32;
+}
+
+bool IsPlayerCharacter(const char* guid) {
+  if (guid == nullptr) {
+    return false;
+  }
+  return std::strncmp(guid, "S_Player_", 9) == 0 ||
+         std::strstr(guid, "_Player_") != nullptr;
 }
 
 int HookEvent(void* osiris, uint32_t function_id, OsiArgumentDesc* args) {
   std::call_once(g_event_ids_once, ResolveEventIds, osiris);
 
-  const char* name = nullptr;
   if (function_id != 0 && function_id == g_turn_started_id) {
-    name = "TURN START";
+    const char* guid = StringArgumentAt(args, 0);
+    if (IsPlayerCharacter(guid)) {
+      NativeLog(L"TURN START %hs", guid);
+    }
   } else if (function_id != 0 && function_id == g_turn_ended_id) {
-    name = "TURN END";
+    const char* guid = StringArgumentAt(args, 0);
+    if (IsPlayerCharacter(guid)) {
+      NativeLog(L"TURN END %hs", guid);
+    }
   } else if (function_id != 0 && function_id == g_combat_started_id) {
-    name = "COMBAT START";
+    const char* guid = StringArgumentAt(args, 0);
+    NativeLog(L"COMBAT START %hs", guid == nullptr ? "(null)" : guid);
   } else if (function_id != 0 && function_id == g_combat_ended_id) {
-    name = "COMBAT END";
-  }
-
-  if (name != nullptr) {
-    const char* value = FirstStringArgument(args);
-    NativeLog(L"%hs %hs", name, value == nullptr ? "(null)" : value);
+    const char* guid = StringArgumentAt(args, 0);
+    NativeLog(L"COMBAT END %hs", guid == nullptr ? "(null)" : guid);
+  } else if (function_id != 0 && function_id == g_user_avatar_created_id) {
+    const char* avatar = StringArgumentAt(args, 1);
+    const char* daisy = StringArgumentAt(args, 2);
+    NativeLog(L"USER AVATAR user=%d avatar=%hs daisy=%hs",
+              IntArgumentAt(args, 0), avatar == nullptr ? "(null)" : avatar,
+              daisy == nullptr ? "(null)" : daisy);
   }
 
   return g_event_original(osiris, function_id, args);
@@ -190,6 +248,8 @@ int HookEvent(void* osiris, uint32_t function_id, OsiArgumentDesc* args) {
 
 void HookCommitCamera(void* self, void const* entity, Vec3 const& eye,
                       Vec3 const& target) {
+  const uint64_t call = g_commit_camera_calls.fetch_add(1) + 1;
+
   {
     std::lock_guard<std::mutex> lock(g_camera_mutex);
     const float dx = target.x - g_last_camera_target.x;
@@ -197,16 +257,42 @@ void HookCommitCamera(void* self, void const* entity, Vec3 const& eye,
     const float dz = target.z - g_last_camera_target.z;
     const float distance_sq = dx * dx + dy * dy + dz * dz;
 
-    if (!g_has_last_camera_target || distance_sq > 0.0025f) {
+    const bool should_log =
+        call <= 20 || !g_has_last_camera_target || distance_sq > 0.0025f;
+    if (should_log) {
       g_last_camera_target = target;
       g_has_last_camera_target = true;
-      NativeLog(L"CAMERA self=%p entity=%p eye=(%.3f, %.3f, %.3f) target=(%.3f, %.3f, %.3f)",
-                self, entity, eye.x, eye.y, eye.z, target.x, target.y,
-                target.z);
+      NativeLog(
+          L"CAMERA CALL #%llu self=%p entity=%p eye=(%.3f, %.3f, %.3f) "
+          L"target=(%.3f, %.3f, %.3f)",
+          static_cast<unsigned long long>(call), self, entity, eye.x, eye.y,
+          eye.z, target.x, target.y, target.z);
     }
   }
 
   g_commit_camera_original(self, entity, eye, target);
+}
+
+void HookUpdateCamera(void* a1, void* a2, void const* a3, void* a4) {
+  const uint64_t call = g_update_camera_calls.fetch_add(1) + 1;
+  if (call <= 20) {
+    void* player = nullptr;
+    int32_t player_id = -1;
+    if (IsReadableMemory(a4, 0x18)) {
+      auto* object = static_cast<uint8_t*>(a4);
+      player = *reinterpret_cast<void**>(object + 0x10);
+      if (IsReadableMemory(player, 0x3C)) {
+        player_id = *reinterpret_cast<int32_t*>(static_cast<uint8_t*>(player) +
+                                               0x38);
+      }
+    }
+
+    NativeLog(L"UPDATE CALL #%llu a1=%p a2=%p a3=%p a4=%p player=%p playerId=%d",
+              static_cast<unsigned long long>(call), a1, a2, a3, a4, player,
+              player_id);
+  }
+
+  g_update_camera_original(a1, a2, a3, a4);
 }
 
 bool InstallOsirisHook() {
@@ -246,7 +332,7 @@ bool InstallOsirisHook() {
   return true;
 }
 
-bool InstallCameraHook() {
+bool InstallCommitCameraHook() {
   uint8_t* target =
       FindPatternInText(kCommitCameraPattern, sizeof(kCommitCameraPattern));
   if (target == nullptr) {
@@ -267,6 +353,27 @@ bool InstallCameraHook() {
   return true;
 }
 
+bool InstallUpdateCameraHook() {
+  uint8_t* target =
+      FindPatternInText(kUpdateCameraPattern, sizeof(kUpdateCameraPattern));
+  if (target == nullptr) {
+    NativeLog(L"camera: UpdateCamera pattern not found");
+    return false;
+  }
+
+  LPVOID original = nullptr;
+  const MH_STATUS status =
+      MH_CreateHook(target, ToLPVOID(&HookUpdateCamera), &original);
+  if (status != MH_OK) {
+    NativeLog(L"camera: MH_CreateHook(UpdateCamera) failed: %d", status);
+    return false;
+  }
+  g_update_camera_original = FromLPVOID<UpdateCameraFn>(original);
+
+  NativeLog(L"camera: UpdateCamera hook installed at %p", target);
+  return true;
+}
+
 }  // namespace
 
 void InstallNativeHooks() {
@@ -276,18 +383,19 @@ void InstallNativeHooks() {
     return;
   }
 
-  const bool osiris_hooked = InstallOsirisHook();
-  const bool camera_hooked = InstallCameraHook();
-  g_status.osiris_event = osiris_hooked;
-  g_status.camera_commit = camera_hooked;
+  g_status.osiris_event = InstallOsirisHook();
+  g_status.camera_commit = InstallCommitCameraHook();
+  g_status.camera_update = InstallUpdateCameraHook();
 
-  if (osiris_hooked || camera_hooked) {
+  if (g_status.osiris_event || g_status.camera_commit ||
+      g_status.camera_update) {
     const MH_STATUS enable_status = MH_EnableHook(MH_ALL_HOOKS);
     if (enable_status != MH_OK) {
       NativeLog(L"hooks: MH_EnableHook failed: %d", enable_status);
     } else {
-      NativeLog(L"hooks: enabled (osiris=%d camera=%d)", osiris_hooked,
-                camera_hooked);
+      NativeLog(L"hooks: enabled (osiris=%d commitCamera=%d updateCamera=%d)",
+                g_status.osiris_event, g_status.camera_commit,
+                g_status.camera_update);
     }
   }
 }
