@@ -6,7 +6,10 @@
 
 #include <atomic>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
+#include <cwchar>
+#include <iterator>
 #include <mutex>
 
 #include "native_log.h"
@@ -93,6 +96,29 @@ bool g_has_last_camera_target = false;
 std::atomic<uint64_t> g_commit_camera_calls{0};
 std::atomic<uint64_t> g_update_camera_calls{0};
 NativeHookStatus g_status;
+
+bool IsReadableMemory(const void* pointer, size_t size);
+
+void DumpBytes(const wchar_t* label, const void* pointer, size_t size) {
+  if (!IsReadableMemory(pointer, size)) {
+    NativeLog(L"%ls %p unreadable", label, pointer);
+    return;
+  }
+
+  NativeLog(L"%ls %p", label, pointer);
+  auto* bytes = static_cast<const uint8_t*>(pointer);
+  for (size_t offset = 0; offset < size; offset += 16) {
+    wchar_t line[256]{};
+    int position = std::swprintf(line, std::size(line), L"%04X:",
+                                 static_cast<unsigned>(offset));
+    for (size_t i = 0; i < 16 && offset + i < size; ++i) {
+      position += std::swprintf(line + position,
+                                std::size(line) - position, L" %02X",
+                                static_cast<unsigned>(bytes[offset + i]));
+    }
+    NativeLog(L"%ls", line);
+  }
+}
 
 bool IsReadableMemory(const void* pointer, size_t size) {
   if (pointer == nullptr) {
@@ -275,6 +301,11 @@ void HookCommitCamera(void* self, void const* entity, Vec3 const& eye,
 
 void HookUpdateCamera(void* a1, void* a2, void const* a3, void* a4) {
   const uint64_t call = g_update_camera_calls.fetch_add(1) + 1;
+  if (call == 1) {
+    DumpBytes(L"UPDATE DUMP a1", a1, 0x80);
+    DumpBytes(L"UPDATE DUMP a2", a2, 0x80);
+    DumpBytes(L"UPDATE DUMP a4", a4, 0x80);
+  }
   if (call <= 20) {
     void* player = nullptr;
     int32_t player_id = -1;
