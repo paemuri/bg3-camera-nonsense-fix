@@ -78,6 +78,15 @@ constexpr uint8_t kUpdateCameraPattern[] = {
     0x48, 0x8B, 0xC4, 0x4C, 0x89, 0x48, 0x20, 0x4C,
     0x89, 0x40, 0x18, 0x48, 0x89, 0x50, 0x10, 0x55};
 
+// Call site used by Native Camera Tweaks to locate the gameplay camera update.
+constexpr uint8_t kUpdateCameraCallPattern[] = {
+    0xE8, 0x00, 0x00, 0x00, 0x00, 0x48, 0x8D, 0x8D, 0xF8, 0x04, 0x00,
+    0x00, 0xE8, 0x00, 0x00, 0x00, 0x00, 0xE9, 0xAF, 0xFD, 0xFF, 0xFF};
+
+constexpr uint8_t kUpdateCameraCallMask[] = {
+    0xFF, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    0xFF, 0xFF, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+
 EventFn g_event_original = nullptr;
 GetMappingsFn g_get_mappings = nullptr;
 CommitCameraFn g_commit_camera_original = nullptr;
@@ -170,6 +179,55 @@ uint8_t* FindPatternInText(const uint8_t* pattern, size_t pattern_size) {
 
     for (size_t offset = 0; offset + pattern_size <= size; ++offset) {
       if (std::memcmp(data + offset, pattern, pattern_size) == 0) {
+        return data + offset;
+      }
+    }
+  }
+
+  return nullptr;
+}
+
+uint8_t* FindPatternInTextMasked(const uint8_t* pattern, const uint8_t* mask,
+                                 size_t pattern_size) {
+  auto* base = reinterpret_cast<uint8_t*>(GetModuleHandleW(nullptr));
+  if (base == nullptr) {
+    return nullptr;
+  }
+
+  auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(base);
+  if (dos->e_magic != IMAGE_DOS_SIGNATURE) {
+    return nullptr;
+  }
+
+  auto* nt = reinterpret_cast<IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
+  if (nt->Signature != IMAGE_NT_SIGNATURE ||
+      nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC) {
+    return nullptr;
+  }
+
+  auto* section = IMAGE_FIRST_SECTION(nt);
+  for (WORD i = 0; i < nt->FileHeader.NumberOfSections; ++i) {
+    const char* name = reinterpret_cast<const char*>(section[i].Name);
+    if (name[0] != '.' || name[1] != 't' || name[2] != 'e' || name[3] != 'x' ||
+        name[4] != 't' || name[5] != '\0') {
+      continue;
+    }
+
+    uint8_t* data = base + section[i].VirtualAddress;
+    const size_t size = section[i].Misc.VirtualSize;
+    if (size < pattern_size) {
+      return nullptr;
+    }
+
+    for (size_t offset = 0; offset + pattern_size <= size; ++offset) {
+      bool matches = true;
+      for (size_t j = 0; j < pattern_size; ++j) {
+        if ((data[offset + j] & mask[j]) != (pattern[j] & mask[j])) {
+          matches = false;
+          break;
+        }
+      }
+      if (matches) {
         return data + offset;
       }
     }
@@ -385,10 +443,26 @@ bool InstallCommitCameraHook() {
 }
 
 bool InstallUpdateCameraHook() {
-  uint8_t* target =
-      FindPatternInText(kUpdateCameraPattern, sizeof(kUpdateCameraPattern));
+  uint8_t* target = nullptr;
+  uint8_t* call_site = FindPatternInTextMasked(
+      kUpdateCameraCallPattern, kUpdateCameraCallMask,
+      sizeof(kUpdateCameraCallPattern));
+
+  if (call_site != nullptr) {
+    const int32_t displacement =
+        *reinterpret_cast<const int32_t*>(call_site + 1);
+    target = call_site + 5 + displacement;
+    NativeLog(L"camera: UpdateCamera call site=%p target=%p", call_site,
+              target);
+  } else {
+    target =
+        FindPatternInText(kUpdateCameraPattern, sizeof(kUpdateCameraPattern));
+    NativeLog(L"camera: UpdateCamera call-site pattern not found; prologue=%p",
+              target);
+  }
+
   if (target == nullptr) {
-    NativeLog(L"camera: UpdateCamera pattern not found");
+    NativeLog(L"camera: UpdateCamera target not found");
     return false;
   }
 
