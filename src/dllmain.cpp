@@ -1,14 +1,26 @@
 #include <windows.h>
 
-#include "debug_overlay.h"
+#include "native_hooks.h"
+
+namespace {
+
+DWORD WINAPI InitializeHooks(LPVOID) {
+  InstallNativeHooks();
+  return 0;
+}
+
+}  // namespace
 
 BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
   if (reason == DLL_PROCESS_ATTACH) {
     DisableThreadLibraryCalls(module);
     OutputDebugStringA("camera-nonsense-fix: loaded\n");
-    StartDebugOverlay();
-  } else if (reason == DLL_PROCESS_DETACH) {
-    StopDebugOverlay();
+
+    HANDLE thread =
+        CreateThread(nullptr, 0, InitializeHooks, nullptr, 0, nullptr);
+    if (thread != nullptr) {
+      CloseHandle(thread);
+    }
   }
 
   return TRUE;
@@ -16,5 +28,5 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
 
 extern "C" __declspec(dllexport) void Init() {
   OutputDebugStringA("camera-nonsense-fix: init\n");
-  StartDebugOverlay();
+  InstallNativeHooks();
 }

@@ -485,27 +485,30 @@ bool InstallUpdateCameraHook() {
 }  // namespace
 
 void InstallNativeHooks() {
-  const MH_STATUS init_status = MH_Initialize();
-  if (init_status != MH_OK && init_status != MH_ERROR_ALREADY_INITIALIZED) {
-    NativeLog(L"hooks: MH_Initialize failed: %d", init_status);
-    return;
-  }
-
-  g_status.osiris_event = InstallOsirisHook();
-  g_status.camera_commit = InstallCommitCameraHook();
-  g_status.camera_update = InstallUpdateCameraHook();
-
-  if (g_status.osiris_event || g_status.camera_commit ||
-      g_status.camera_update) {
-    const MH_STATUS enable_status = MH_EnableHook(MH_ALL_HOOKS);
-    if (enable_status != MH_OK) {
-      NativeLog(L"hooks: MH_EnableHook failed: %d", enable_status);
-    } else {
-      NativeLog(L"hooks: enabled (osiris=%d commitCamera=%d updateCamera=%d)",
-                g_status.osiris_event, g_status.camera_commit,
-                g_status.camera_update);
+  static std::once_flag once;
+  std::call_once(once, [] {
+    const MH_STATUS init_status = MH_Initialize();
+    if (init_status != MH_OK && init_status != MH_ERROR_ALREADY_INITIALIZED) {
+      NativeLog(L"hooks: MH_Initialize failed: %d", init_status);
+      return;
     }
-  }
+
+    g_status.osiris_event = InstallOsirisHook();
+    g_status.camera_commit = InstallCommitCameraHook();
+    g_status.camera_update = InstallUpdateCameraHook();
+
+    if (g_status.osiris_event || g_status.camera_commit ||
+        g_status.camera_update) {
+      const MH_STATUS enable_status = MH_EnableHook(MH_ALL_HOOKS);
+      if (enable_status != MH_OK) {
+        NativeLog(L"hooks: MH_EnableHook failed: %d", enable_status);
+      } else {
+        NativeLog(L"hooks: enabled (osiris=%d commitCamera=%d updateCamera=%d)",
+                  g_status.osiris_event, g_status.camera_commit,
+                  g_status.camera_update);
+      }
+    }
+  });
 }
 
 NativeHookStatus GetNativeHookStatus() { return g_status; }
