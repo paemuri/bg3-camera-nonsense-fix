@@ -366,13 +366,16 @@ void HookUpdateCamera(void* a1, void* a2, void const* a3, void* a4) {
   }
   if (call <= 20) {
     void* player = nullptr;
-    int32_t player_id = -1;
+    int16_t player_id = -1;
     if (IsReadableMemory(a4, 0x18)) {
       auto* object = static_cast<uint8_t*>(a4);
       player = *reinterpret_cast<void**>(object + 0x10);
       if (IsReadableMemory(player, 0x3C)) {
-        player_id = *reinterpret_cast<int32_t*>(static_cast<uint8_t*>(player) +
-                                               0x38);
+        player_id = *reinterpret_cast<int16_t*>(static_cast<uint8_t*>(player) +
+                                                0x38);
+      }
+      if (call <= 3) {
+        DumpBytes(L"UPDATE DUMP player", player, 0x100);
       }
     }
 
