@@ -47,15 +47,8 @@ struct DivFunctions {
   void (*Assert)(bool, const char*, bool);
 };
 
-struct Vec3 {
-  float x;
-  float y;
-  float z;
-};
-
 using EventFn = int (*)(void*, uint32_t, OsiArgumentDesc*);
 using GetMappingsFn = void (*)(void*, MappingInfo**, uint32_t*);
-using CommitCameraFn = void (*)(void*, void const*, Vec3 const&, Vec3 const&);
 using UpdateCameraFn = void (*)(void*, void*, void const*, void*);
 using RegisterDivFn = void (*)(void*, void*);
 
@@ -79,10 +72,6 @@ T FromLPVOID(LPVOID value) {
   return conversion.typed;
 }
 
-constexpr uint8_t kCommitCameraPattern[] = {
-    0x48, 0x89, 0x5C, 0x24, 0x18, 0x48, 0x89, 0x6C,
-    0x24, 0x20, 0x57, 0x41, 0x56, 0x41, 0x57};
-
 constexpr uint8_t kUpdateCameraPattern[] = {
     0x48, 0x8B, 0xC4, 0x4C, 0x89, 0x48, 0x20, 0x4C,
     0x89, 0x40, 0x18, 0x48, 0x89, 0x50, 0x10, 0x55};
@@ -98,7 +87,6 @@ constexpr uint8_t kUpdateCameraCallMask[] = {
 
 EventFn g_event_original = nullptr;
 GetMappingsFn g_get_mappings = nullptr;
-CommitCameraFn g_commit_camera_original = nullptr;
 UpdateCameraFn g_update_camera_original = nullptr;
 RegisterDivFn g_register_div_original = nullptr;
 DivFunctions* g_div_functions = nullptr;
@@ -114,10 +102,6 @@ std::atomic<int16_t> g_local_user_id{1};
 std::atomic<bool> g_query_local_on_turn{false};
 std::atomic<bool> g_div_missing_logged{false};
 
-std::mutex g_camera_mutex;
-Vec3 g_last_camera_target{};
-bool g_has_last_camera_target = false;
-std::atomic<uint64_t> g_commit_camera_calls{0};
 std::atomic<uint64_t> g_update_camera_calls{0};
 NativeHookStatus g_status;
 
@@ -400,33 +384,6 @@ int HookEvent(void* osiris, uint32_t function_id, OsiArgumentDesc* args) {
   return g_event_original(osiris, function_id, args);
 }
 
-void HookCommitCamera(void* self, void const* entity, Vec3 const& eye,
-                      Vec3 const& target) {
-  const uint64_t call = g_commit_camera_calls.fetch_add(1) + 1;
-
-  {
-    std::lock_guard<std::mutex> lock(g_camera_mutex);
-    const float dx = target.x - g_last_camera_target.x;
-    const float dy = target.y - g_last_camera_target.y;
-    const float dz = target.z - g_last_camera_target.z;
-    const float distance_sq = dx * dx + dy * dy + dz * dz;
-
-    const bool should_log =
-        call <= 20 || !g_has_last_camera_target || distance_sq > 0.0025f;
-    if (should_log) {
-      g_last_camera_target = target;
-      g_has_last_camera_target = true;
-      NativeLog(
-          L"CAMERA CALL #%llu self=%p entity=%p eye=(%.3f, %.3f, %.3f) "
-          L"target=(%.3f, %.3f, %.3f)",
-          static_cast<unsigned long long>(call), self, entity, eye.x, eye.y,
-          eye.z, target.x, target.y, target.z);
-    }
-  }
-
-  g_commit_camera_original(self, entity, eye, target);
-}
-
 void HookUpdateCamera(void* a1, void* a2, void const* a3, void* a4) {
   const uint64_t call = g_update_camera_calls.fetch_add(1) + 1;
 
@@ -519,27 +476,6 @@ bool InstallOsirisHook() {
   return true;
 }
 
-bool InstallCommitCameraHook() {
-  uint8_t* target =
-      FindPatternInText(kCommitCameraPattern, sizeof(kCommitCameraPattern));
-  if (target == nullptr) {
-    NativeLog(L"camera: CommitCamera pattern not found");
-    return false;
-  }
-
-  LPVOID original = nullptr;
-  const MH_STATUS status =
-      MH_CreateHook(target, ToLPVOID(&HookCommitCamera), &original);
-  if (status != MH_OK) {
-    NativeLog(L"camera: MH_CreateHook(CommitCamera) failed: %d", status);
-    return false;
-  }
-  g_commit_camera_original = FromLPVOID<CommitCameraFn>(original);
-
-  NativeLog(L"camera: CommitCamera hook installed at %p", target);
-  return true;
-}
-
 bool InstallUpdateCameraHook() {
   uint8_t* target = nullptr;
   uint8_t* call_site = FindPatternInTextMasked(
@@ -589,18 +525,15 @@ void InstallNativeHooks() {
     }
 
     g_status.osiris_event = InstallOsirisHook();
-    g_status.camera_commit = InstallCommitCameraHook();
     g_status.camera_update = InstallUpdateCameraHook();
 
-    if (g_status.osiris_event || g_status.camera_commit ||
-        g_status.camera_update) {
+    if (g_status.osiris_event || g_status.camera_update) {
       const MH_STATUS enable_status = MH_EnableHook(MH_ALL_HOOKS);
       if (enable_status != MH_OK) {
         NativeLog(L"hooks: MH_EnableHook failed: %d", enable_status);
       } else {
-        NativeLog(L"hooks: enabled (osiris=%d commitCamera=%d updateCamera=%d)",
-                  g_status.osiris_event, g_status.camera_commit,
-                  g_status.camera_update);
+        NativeLog(L"hooks: enabled (osiris=%d updateCamera=%d)",
+                  g_status.osiris_event, g_status.camera_update);
       }
     }
   });
