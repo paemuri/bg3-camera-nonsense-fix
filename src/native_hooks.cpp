@@ -320,7 +320,14 @@ bool IsPlayerCharacter(const char* guid) {
 
 void HookRegisterDiv(void* osiris, void* functions) {
   g_div_functions = reinterpret_cast<DivFunctions*>(functions);
-  NativeLog(L"osiris: DivFunctions captured at %p", g_div_functions);
+  if (g_div_functions != nullptr) {
+    NativeLog(L"osiris: DivFunctions captured at %p call=%p query=%p error=%p assert=%p",
+              g_div_functions, g_div_functions->Call, g_div_functions->Query,
+              g_div_functions->ErrorMessage, g_div_functions->Assert);
+    DumpBytes(L"osiris: DivFunctions dump", functions, 0x40);
+  } else {
+    NativeLog(L"osiris: DivFunctions captured as null");
+  }
   g_register_div_original(osiris, functions);
 }
 
