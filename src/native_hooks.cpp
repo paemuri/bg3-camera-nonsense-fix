@@ -39,6 +39,14 @@ struct MappingInfo {
   uint8_t* ParamTypes;
 };
 
+struct DivFunctions {
+  void* unknown0;
+  bool (*Call)(uint32_t, OsiArgumentDesc*);
+  bool (*Query)(uint32_t, OsiArgumentDesc*);
+  void (*ErrorMessage)(const char*);
+  void (*Assert)(bool, const char*, bool);
+};
+
 struct Vec3 {
   float x;
   float y;
@@ -49,6 +57,7 @@ using EventFn = int (*)(void*, uint32_t, OsiArgumentDesc*);
 using GetMappingsFn = void (*)(void*, MappingInfo**, uint32_t*);
 using CommitCameraFn = void (*)(void*, void const*, Vec3 const&, Vec3 const&);
 using UpdateCameraFn = void (*)(void*, void*, void const*, void*);
+using RegisterDivFn = void (*)(void*, void*);
 
 template <typename T>
 LPVOID ToLPVOID(T value) {
@@ -91,6 +100,8 @@ EventFn g_event_original = nullptr;
 GetMappingsFn g_get_mappings = nullptr;
 CommitCameraFn g_commit_camera_original = nullptr;
 UpdateCameraFn g_update_camera_original = nullptr;
+RegisterDivFn g_register_div_original = nullptr;
+DivFunctions* g_div_functions = nullptr;
 
 std::once_flag g_event_ids_once;
 uint32_t g_turn_started_id = 0;
@@ -98,6 +109,10 @@ uint32_t g_turn_ended_id = 0;
 uint32_t g_combat_started_id = 0;
 uint32_t g_combat_ended_id = 0;
 uint32_t g_user_avatar_created_id = 0;
+uint32_t g_get_current_character_id = 0;
+std::atomic<int16_t> g_local_user_id{1};
+std::atomic<bool> g_query_local_on_turn{false};
+std::atomic<bool> g_div_missing_logged{false};
 
 std::mutex g_camera_mutex;
 Vec3 g_last_camera_target{};
@@ -264,14 +279,17 @@ void ResolveEventIds(void* osiris) {
       g_combat_ended_id = mappings[i].Id;
     } else if (std::strcmp(mappings[i].Name, "UserAvatarCreated") == 0) {
       g_user_avatar_created_id = mappings[i].Id;
+    } else if (std::strcmp(mappings[i].Name, "GetCurrentCharacter") == 0) {
+      g_get_current_character_id = mappings[i].Id;
     }
   }
 
   NativeLog(
       L"osiris: TurnStarted=%u TurnEnded=%u CombatStarted=%u CombatEnded=%u "
-      L"UserAvatarCreated=%u",
+      L"UserAvatarCreated=%u GetCurrentCharacter=%u",
       g_turn_started_id, g_turn_ended_id, g_combat_started_id,
-      g_combat_ended_id, g_user_avatar_created_id);
+      g_combat_ended_id, g_user_avatar_created_id,
+      g_get_current_character_id);
 }
 
 OsiArgumentDesc* ArgumentAt(OsiArgumentDesc* args, uint32_t index) {
@@ -300,8 +318,53 @@ bool IsPlayerCharacter(const char* guid) {
          std::strstr(guid, "_Player_") != nullptr;
 }
 
+void HookRegisterDiv(void* osiris, void* functions) {
+  g_div_functions = reinterpret_cast<DivFunctions*>(functions);
+  NativeLog(L"osiris: DivFunctions captured at %p", g_div_functions);
+  g_register_div_original(osiris, functions);
+}
+
+bool QueryCurrentCharacter(int16_t user_id, char* buffer, size_t buffer_size) {
+  if (g_div_functions == nullptr || g_div_functions->Query == nullptr ||
+      g_get_current_character_id == 0) {
+    if (!g_div_missing_logged.exchange(true)) {
+      NativeLog(L"osiris: GetCurrentCharacter query unavailable");
+    }
+    return false;
+  }
+
+  OsiArgumentDesc args[2]{};
+  args[0].Value.TypeId = 1;  // Integer
+  args[0].Value.Int32 = user_id;
+  args[0].NextParam = &args[1];
+  args[1].Value.TypeId = 5;  // GuidString
+  args[1].Value.String = nullptr;
+
+  if (!g_div_functions->Query(g_get_current_character_id, args) ||
+      args[1].Value.String == nullptr) {
+    return false;
+  }
+
+  std::strncpy(buffer, args[1].Value.String, buffer_size - 1);
+  buffer[buffer_size - 1] = '\0';
+  return true;
+}
+
 int HookEvent(void* osiris, uint32_t function_id, OsiArgumentDesc* args) {
   std::call_once(g_event_ids_once, ResolveEventIds, osiris);
+
+  if (function_id != 0 && function_id == g_combat_started_id) {
+    g_query_local_on_turn.store(true);
+  }
+
+  if (function_id != 0 && function_id == g_turn_started_id &&
+      g_query_local_on_turn.exchange(false)) {
+    char local_character[128]{};
+    if (QueryCurrentCharacter(g_local_user_id.load(), local_character,
+                              sizeof(local_character))) {
+      NativeLog(L"LOCAL CHARACTER %hs", local_character);
+    }
+  }
 
   if (function_id != 0 && function_id == g_turn_started_id) {
     const char* guid = StringArgumentAt(args, 0);
@@ -359,26 +422,32 @@ void HookCommitCamera(void* self, void const* entity, Vec3 const& eye,
 
 void HookUpdateCamera(void* a1, void* a2, void const* a3, void* a4) {
   const uint64_t call = g_update_camera_calls.fetch_add(1) + 1;
+
   if (call == 1) {
     DumpBytes(L"UPDATE DUMP a1", a1, 0x80);
     DumpBytes(L"UPDATE DUMP a2", a2, 0x80);
     DumpBytes(L"UPDATE DUMP a4", a4, 0x80);
   }
-  if (call <= 20) {
-    void* player = nullptr;
-    int16_t player_id = -1;
-    if (IsReadableMemory(a4, 0x18)) {
-      auto* object = static_cast<uint8_t*>(a4);
-      player = *reinterpret_cast<void**>(object + 0x10);
-      if (IsReadableMemory(player, 0x3C)) {
-        player_id = *reinterpret_cast<int16_t*>(static_cast<uint8_t*>(player) +
-                                                0x38);
-      }
-      if (call <= 3) {
-        DumpBytes(L"UPDATE DUMP player", player, 0x100);
-      }
-    }
 
+  void* player = nullptr;
+  int16_t player_id = -1;
+  if (IsReadableMemory(a4, 0x18)) {
+    auto* object = static_cast<uint8_t*>(a4);
+    player = *reinterpret_cast<void**>(object + 0x10);
+    if (IsReadableMemory(player, 0x3C)) {
+      player_id = *reinterpret_cast<int16_t*>(static_cast<uint8_t*>(player) +
+                                              0x38);
+    }
+    if (call <= 3) {
+      DumpBytes(L"UPDATE DUMP player", player, 0x100);
+    }
+  }
+
+  if (player_id > 0) {
+    g_local_user_id.store(player_id);
+  }
+
+  if (call <= 20) {
     NativeLog(L"UPDATE CALL #%llu a1=%p a2=%p a3=%p a4=%p player=%p playerId=%d",
               static_cast<unsigned long long>(call), a1, a2, a3, a4, player,
               player_id);
@@ -403,6 +472,9 @@ bool InstallOsirisHook() {
   auto* get_mappings = GetProcAddress(
       osiris,
       "?GetFunctionMappings@COsiris@@QEAAXPEAPEAUMappingInfo@@PEAI@Z");
+  auto* register_div = GetProcAddress(
+      osiris,
+      "?RegisterDIVFunctions@COsiris@@QEAAXPEAUTOsirisInitFunction@@@Z");
 
   if (event == nullptr || get_mappings == nullptr) {
     NativeLog(L"osiris: Event/GetFunctionMappings export not found");
@@ -419,6 +491,22 @@ bool InstallOsirisHook() {
     return false;
   }
   g_event_original = FromLPVOID<EventFn>(original);
+
+  if (register_div != nullptr) {
+    LPVOID div_original = nullptr;
+    const MH_STATUS div_status =
+        MH_CreateHook(ToLPVOID(register_div), ToLPVOID(&HookRegisterDiv),
+                      &div_original);
+    if (div_status == MH_OK) {
+      g_register_div_original = FromLPVOID<RegisterDivFn>(div_original);
+      NativeLog(L"osiris: RegisterDIVFunctions hook installed");
+    } else {
+      NativeLog(L"osiris: MH_CreateHook(RegisterDIVFunctions) failed: %d",
+                div_status);
+    }
+  } else {
+    NativeLog(L"osiris: RegisterDIVFunctions export not found");
+  }
 
   NativeLog(L"osiris: Event hook installed");
   return true;
